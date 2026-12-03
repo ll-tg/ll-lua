@@ -1,0 +1,25 @@
+return {
+  name = "echo-bot",
+  token = os.getenv("TELEGRAM_BOT_TOKEN"),
+  mode = "webhook", -- webhook or polling
+  listen_host = "127.0.0.1",
+  listen_port = 8080,
+  webhook_path = "/telegram/webhook",
+  webhook_secret = os.getenv("TELEGRAM_WEBHOOK_SECRET"),
+  webhook_dedup_capacity = 100000,
+  workers = 9,
+  lease_seconds = 300, -- reclaim a worker lease after this many seconds
+  queue_capacity = 1024,
+  max_body_bytes = 1048576,
+  file_root = "/srv/lazygram/uploads", -- local media must remain beneath this root
+  spool_path = "/var/lib/ll-lua/updates.spool",
+  poll_offset_path = "/var/lib/ll-lua/updates.offset", -- defaults to spool_path .. ".offset" when omitted
+  dead_letter_path = "/var/lib/ll-lua/dead-letter.spool",
+  max_retries = 8,
+  request_rate_limit = 0, -- outbound requests per window; 0 disables throttling
+  request_rate_window = 1, -- window length in seconds
+  poll_timeout = 25,
+  poll_limit = 100,
+  -- acl = function(update) return true end, -- deny before queue admission
+  -- audit_hook = function(entry) print(entry.event) end,
+}

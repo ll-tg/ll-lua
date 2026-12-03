@@ -1,0 +1,28 @@
+name: Lua package CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Install Lua
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes lua5.4
+          sudo ln -sf /usr/bin/lua5.4 /usr/local/bin/lua
+      - name: Run repository checks
+        run: lua tasks.lua check
+      - name: Run repository tests
+        run: lua tasks.lua test
+      - name: Validate shortest syntax example
+        run: lua src/launcher/ll-lua examples/shortest-syntax-bot.lua --check

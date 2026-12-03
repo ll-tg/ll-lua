@@ -1,0 +1,67 @@
+#!/usr/bin/env lua
+
+-- The launcher is the zero-import boundary: user files are evaluated with the
+-- framework API injected into their environment instead of loading it.
+-- Resolve framework modules from this executable, not the caller's cwd.
+local launcher_path = (arg[0] or ""):gsub("^@", "")
+local launcher_dir = launcher_path:match("^(.*)/[^/]+$") or "."
+local repo_root = launcher_dir .. "/../.."
+local module_probe = io.open(repo_root .. "/src/ll-lua.lua", "rb")
+if module_probe then module_probe:close() else repo_root = "." end
+package.path = repo_root .. "/src/?.lua;" .. repo_root .. "/src/?/init.lua;" .. package.path
+local ll = require("ll-lua")
+local function load_source(source, name, env)
+  if _VERSION == "Lua 5.1" then
+    local chunk, err = loadstring(source, name)
+    if not chunk then return nil, err end
+    setfenv(chunk, env)
+    return chunk
+  end
+  return load(source, name, "t", env)
+end
+
+local file = "examples/main.lua"
+local first_option = 1
+if arg[1] and arg[1]:sub(1, 2) ~= "--" then file, first_option = arg[1], 2 end
+local source_handle = assert(io.open(file, "rb"))
+local source = source_handle:read("*a")
+source_handle:close()
+local first_line = ""
+for line in source:gmatch("[^\r\n]+") do local t=line:match("^%s*(.-)%s*$") or ""; if t~="" and t:sub(1,2)~="//" then first_line=t; break end end
+local first_token = first_line:match("^%s*(%S+)") or ""
+local dsl_events = {message=true,edited_message=true,channel_post=true,edited_channel_post=true,business_message=true,edited_business_message=true,callback_query=true,inline_query=true,chosen_inline_result=true,shipping_query=true,pre_checkout_query=true,my_chat_member=true,chat_member=true,chat_join_request=true,poll=true,poll_answer=true,message_reaction=true,message_reaction_count=true,chat_boost=true,removed_chat_boost=true,business_connection=true,purchased_paid_media=true,deleted_business_messages=true,guest_message=true,widget_query=true,shared_widget_query=true,managed_bot=true,subscription=true,stopped_message_generation=true}
+local dsl_mode = first_token:sub(1,1)=="@" or first_token:sub(1,1)=="/" or first_token=="text" or dsl_events[first_token:match("^([^:]+)") or ""]
+local allow_blocks = {}
+for i=first_option,#arg do if arg[i]=="--allow-block" then allow_blocks[#allow_blocks+1]=assert(arg[i+1],"--allow-block requires language:name") end end
+local bot
+if dsl_mode then
+  bot = require("ll-lua.dsl").load(source,file,{allow_blocks=allow_blocks})
+else
+local env = setmetatable({
+  arg = arg,
+  ll = ll,
+  lazygram = ll,
+}, { __index = _G })
+local chunk = assert(load_source(source, "@"..file, env))
+bot = assert(chunk("__ll_lua_cli__"), "entrypoint must return an app")
+end
+
+local mode, port, check = nil, nil, false
+for i = first_option, #arg do
+  if arg[i] == "--mode" then
+    mode = assert(arg[i + 1], "--mode requires webhook or polling")
+  elseif arg[i] == "--port" then
+    port = assert(tonumber(arg[i + 1]), "--port requires a number")
+  elseif arg[i] == "--check" then
+    check = true
+  end
+end
+if mode then bot.config.mode = mode end
+if port then bot.config.listen_port = port end
+
+assert(bot:validate())
+if check then
+  print("ok: " .. file .. " loaded and runtime configuration validated")
+else
+  assert(bot:run())
+end

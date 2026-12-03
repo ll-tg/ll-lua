@@ -1,0 +1,8 @@
+*.rock
+*.src.rock
+.rocks/
+*.log
+*.tmp
+*.swp
+.DS_Store
+coverage/
