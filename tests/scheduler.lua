@@ -48,4 +48,27 @@ assert(app_calls == 1 and app.last_scheduler_error:find("runtime callback failur
   "runtime tick should expose callback failures without stopping other tasks")
 app.scheduler:stop()
 
+local runtime_now, runtime_calls = 40, 0
+local runtime_app = ll.new({scheduler_clock=function() return runtime_now end})
+runtime_app:every(1, function() runtime_calls = runtime_calls + 1 end)
+runtime_app.run_webhook = function(self)
+  assert(self.scheduler.active, "Bot:run should start scheduled tasks before entering the runtime loop")
+  runtime_now = 41
+  self:_tick_scheduler()
+  self.running = false
+  self.ready = false
+  return true
+end
+local run_ok = runtime_app:run()
+assert(run_ok and runtime_calls == 1 and not runtime_app.scheduler.active,
+  "Bot:run should tick and stop its scheduler when the runtime loop returns")
+
+local failing_app = ll.new({scheduler_clock=function() return runtime_now end})
+failing_app:every(1, function() end)
+failing_app.run_webhook = function() error("runtime startup failure") end
+local run_succeeded, run_error = pcall(function() failing_app:run() end)
+assert(not run_succeeded and tostring(run_error):find("runtime startup failure", 1, true)
+  and not failing_app.scheduler.active and not failing_app.running and not failing_app.ready,
+  "Bot:run should stop the scheduler and reset readiness when runtime startup fails")
+
 print("Lua scheduler tests passed")

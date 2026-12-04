@@ -556,11 +556,13 @@ end
 function M:run()
   local coordinated,coordination_err=self:_coordination_start()
   if not coordinated then return nil,coordination_err end
-  self.life:start(self); self.scheduler:start(); self.running=true; self.ready=true; self:_ensure_workers()
-  local result,err
-  if self.config.mode=="polling" then result,err=self:run_polling()
-  else result,err=self:run_webhook() end
+  local ok,result,err=pcall(function()
+    self.life:start(self); self.scheduler:start(); self.running=true; self.ready=true; self:_ensure_workers()
+    if self.config.mode=="polling" then return self:run_polling()
+    else return self:run_webhook() end
+  end)
   self.scheduler:stop()
+  if not ok then self.running=false; self.ready=false; error(result,0) end
   return result,err
 end
 function M:start() return self:run() end
