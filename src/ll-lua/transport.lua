@@ -47,8 +47,9 @@ function M:call_mode(method,params,mode,checked)
   assert(type(self.app.config.token)=="string" and self.app.config.token~="","Telegram token is required")
   assert(type(method)=="string" and method:match("^[A-Za-z][A-Za-z0-9_]*$"),"invalid Telegram method name")
   assert(params==nil or type(params)=="table","Telegram parameters must be a table")
+  method=require("ll-lua.api").canonical_method(method)
   params=normalize_compatibility(params or {})
-  if checked then checked_schema(require("ll-lua.api").canonical_method(method),params) end
+  if checked then checked_schema(method,params) end
   require("ll-lua.api").validate_params(method,params)
   local json=require("ll-lua.json")
   local url="https://api.telegram.org/bot"..self.app.config.token.."/"..method

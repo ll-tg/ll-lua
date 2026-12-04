@@ -84,7 +84,7 @@ function M.new(c)
     coordinator=Coordination.new(c.coordination_backend,c.node_id,{member_ttl=c.member_ttl,lease_ttl=c.poller_lease_ttl,lease_key=c.poller_lease_key,clock=c.coordination_clock})
   end
   if coordinator~=nil then assert(type(coordinator.heartbeat)=="function" and type(coordinator.acquire)=="function" and type(coordinator.renew)=="function" and type(coordinator.release)=="function","coordination must be a coordinator") end
-  local self=setmetatable({config=c,routes={},events={},event_filters={},middlewares={},audit_hook=c.audit_hook,metrics=Metrics.new(),life=Life.new(),policy=policy,queue=Queue.new(c.queue_capacity or 1024,c.spool_path,c.dead_letter_path,c.lease_seconds),webhook_dedup=Dedup.new(tonumber(c.webhook_dedup_capacity) or 100000,dedup_path),coordination=coordinator,transport=nil,scheduler=Scheduler.new(c.scheduler_clock),running=false,ready=false,workers=workers(c),_workers={}},M)
+  local self=setmetatable({config=c,routes={},events={},event_filters={},middlewares={},audit_hook=c.audit_hook,metrics=Metrics.new(),life=Life.new(),policy=policy,queue=Queue.new(c.queue_capacity or 1024,c.spool_path,c.dead_letter_path,c.lease_seconds,tonumber(c.dead_letter_max_bytes) or 0,tonumber(c.retry_base_seconds) or 1),webhook_dedup=Dedup.new(tonumber(c.webhook_dedup_capacity) or 100000,dedup_path),coordination=coordinator,transport=nil,scheduler=Scheduler.new(c.scheduler_clock),running=false,ready=false,started_at=os.time(),workers=workers(c),_workers={}},M)
   self.transport=Transport.new(self); return self
 end
 function M:every(interval, callback)
@@ -195,10 +195,10 @@ function M:reload(candidate)
     else prepare_ok=true end
     if not prepare_ok then prepare_err=prepared; self.config=old; return nil,prepare_err end
   end
-  local old_workers=self.workers; local old_lease=self.queue.lease_seconds
-  self.workers=workers(self.config); self.queue.lease_seconds=tonumber(self.config.lease_seconds) or self.queue.lease_seconds
+  local old_workers=self.workers; local old_lease=self.queue.lease_seconds; local old_dlq_limit=self.queue.dead_letter_max_bytes; local old_retry_base=self.queue.retry_base_seconds
+  self.workers=workers(self.config); self.queue.lease_seconds=tonumber(self.config.lease_seconds) or self.queue.lease_seconds; self.queue.dead_letter_max_bytes=self.config.dead_letter_max_bytes; self.queue.retry_base_seconds=self.config.retry_base_seconds
   local hook_ok,hook_err=pcall(function() self.life:reload(self) end)
-  if not hook_ok then self.config=old; self.workers=old_workers; self.queue.lease_seconds=old_lease; return nil,hook_err end
+  if not hook_ok then self.config=old; self.workers=old_workers; self.queue.lease_seconds=old_lease; self.queue.dead_letter_max_bytes=old_dlq_limit; self.queue.retry_base_seconds=old_retry_base; return nil,hook_err end
   if policy_changed then
     if prepared then self.policy:install(prepared,prepared.path)
     else self.policy:close() end
@@ -416,7 +416,14 @@ function M:drain()
   return n
 end
 function M:health() local active=0; for _,w in ipairs(self._workers) do if w.state~="idle" then active=active+1 end end; return {healthy=not self.transport.closed,ready=self.ready,queue_depth=self.queue:depth(),workers=self.workers,active_workers=active} end
-function M:metrics_text() self.metrics:set("queue_depth",self.queue:depth()); self.metrics:set("workers",self.workers); return self.metrics:text() end
+function M:metrics_text()
+  local function file_bytes(path) if type(path)~="string" or path=="" then return 0 end; local f=io.open(path,"rb"); if not f then return 0 end; local n=f:seek("end") or 0; f:close(); return n end
+  self.metrics:set("queue_depth",self.queue:depth()); self.metrics:set("queue_inflight",self.queue:inflight())
+  self.metrics:set("queue_spool_bytes",file_bytes(self.queue.spool)); self.metrics:set("queue_durable",self.queue.spool and 1 or 0)
+  self.metrics:set("dead_letter_bytes",file_bytes(self.queue.dlq)); self.metrics:set("workers",self.workers)
+  self.metrics:set("uptime_seconds",math.max(0,os.time()-(self.started_at or os.time())))
+  return self.metrics:text()
+end
 local function shared_key(update)
   local message=update and (update.message or update.edited_message or update.channel_post or update.edited_channel_post)
   local chat_id=update and update.chat_id or message and message.chat and message.chat.id
@@ -497,6 +504,8 @@ function M:validate()
   assert(backoff_max and backoff_max>=backoff_min,"poll_backoff_max must be at least poll_backoff_min")
   self.config.poll_backoff_min=backoff_min; self.config.poll_backoff_max=backoff_max
   integer("max_retries",self.config.max_retries,0,100,8)
+  integer("retry_base_seconds",self.config.retry_base_seconds,0,nil,1)
+  integer("dead_letter_max_bytes",self.config.dead_letter_max_bytes,0,nil,0)
   integer("request_rate_limit",self.config.request_rate_limit,0,nil,0)
   local rate_window=tonumber(self.config.request_rate_window or 1)
   assert(rate_window and rate_window>0,"request_rate_window must be greater than zero")
@@ -519,6 +528,8 @@ function M:validate()
     assert(not (self.config.mode=="polling" and self.config.spool_path),
       "shared_queue cannot use polling with a local durable spool; poll offset and remote admission are not atomic")
   end
+  self.queue.dead_letter_max_bytes=self.config.dead_letter_max_bytes
+  self.queue.retry_base_seconds=self.config.retry_base_seconds
   return true
 end
 function M:_coordination_start()

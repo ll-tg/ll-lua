@@ -15,6 +15,8 @@ transport_app:call_form("sendMessage",{chat_id=7,text="a&b"})
 assert(commands[2]:find("%-X POST") and commands[2]:find("--data-urlencode 'chat_id=7'",1,true) and commands[2]:find("--data-urlencode 'text=a&b'",1,true) and not commands[2]:find(" -F ",1,true),"form calls must dispatch URL-encoded POST fields")
 transport_app:call("sendMessage",{chat_id=7,text="json"})
 assert(commands[3]:find("Content%-Type: application/json"),"call must preserve JSON POST")
+transport_app.transport:call("kickChatMember",{chat_id=7,user_id=8})
+assert(commands[4]:find("/banChatMember'",1,true),"legacy Telegram methods must be sent using their canonical endpoint")
 local before=#commands
 local valid,validation_error=pcall(function() transport_app:call_checked("sendMessage",{chat_id=7,unexpected=true}) end)
 assert(not valid and tostring(validation_error):find("unknown parameter",1,true) and #commands==before,"schema validation errors must not dispatch")
@@ -71,14 +73,65 @@ local value, token = q:pop()
 assert(value.update_id == 10 and q:inflight() == 1)
 assert(q:reclaim_expired(os.time() + 2) == 1 and q:inflight() == 0 and q:depth() == 1)
 
+local retry_queue=Queue.new(4)
+assert(retry_queue:push({update_id=101}))
+local retry_update,retry_token=retry_queue:pop()
+local retry_start=os.time()
+assert(retry_queue:fail(retry_update,"Telegram rate limited retry_after=17",8,retry_token)=="retry")
+assert(retry_queue.ready_at[101]>=retry_start+17 and retry_queue.ready_at[101]<=os.time()+17,
+  "Telegram retry_after must set the actual queue retry deadline")
+
+local retained_queue=Queue.new(4)
+assert(retained_queue:push({update_id=102}))
+local retained_update,retained_token=retained_queue:pop()
+assert(retained_queue:fail(retained_update,"handler failed",1,retained_token)=="retry" and
+  retained_queue:depth()==1 and retained_queue:inflight()==0,
+  "a failed update must keep retrying when no dead-letter spool is configured")
+local unlimited_dlq_path=os.tmpname()
+os.remove(unlimited_dlq_path)
+local unlimited_queue=Queue.new(4,nil,unlimited_dlq_path)
+assert(unlimited_queue:push({update_id=103}))
+local unlimited_update,unlimited_token=unlimited_queue:pop()
+assert(unlimited_queue:fail(unlimited_update,"handler failed",0,unlimited_token)=="retry" and
+  unlimited_queue:depth()==1 and io.open(unlimited_dlq_path,"rb")==nil,
+  "max_retries=0 must disable dead-lettering and retry without a fixed limit")
+local backoff_queue=Queue.new(4,nil,nil,nil,nil,2)
+assert(backoff_queue:push({update_id=104}))
+local backoff_update,backoff_token=backoff_queue:pop()
+local backoff_start=os.time()
+assert(backoff_queue:fail(backoff_update,"failed",8,backoff_token)=="retry")
+assert(backoff_queue.ready_at[104]>=backoff_start+2 and backoff_queue.ready_at[104]<=os.time()+2,
+  "retry_base_seconds must determine the first exponential retry delay")
+
 local tmp = os.tmpname()
 local dlq = Queue.new(4, nil, tmp)
 assert(dlq:push({update_id=11}))
-local v,t = dlq:pop(); assert(v and dlq:fail(v, "permanent", 0, t) == "dlq")
+dlq.retries[11]=1
+local v,t = dlq:pop(); assert(v and dlq:fail(v, "permanent", 1, t) == "dlq")
 local replay = Queue.new(4, nil, tmp)
 assert(replay:replay_dead_letters() == 1)
 local recovered = replay:pop(); assert(recovered and recovered.update_id == 11)
 os.remove(tmp)
+
+local capped_dlq_path=os.tmpname()
+os.remove(capped_dlq_path)
+local capped_dlq=Queue.new(4,nil,capped_dlq_path,nil,1)
+assert(capped_dlq:push({update_id=12}))
+capped_dlq.retries[12]=1
+local capped_update,capped_token=capped_dlq:pop()
+local dlq_result,dlq_error=capped_dlq:fail(capped_update,"permanent",1,capped_token)
+assert(not dlq_result and tostring(dlq_error):find("size limit reached",1,true),"dead-letter byte cap must reject an oversized record")
+assert(capped_dlq:inflight()==1 and io.open(capped_dlq_path,"rb")==nil,
+  "an update must remain in-flight when its dead-letter record cannot be durably appended")
+
+local metric_app=ll.new({token="test",dead_letter_max_bytes=1024})
+assert(metric_app:validate())
+local metric_text=metric_app:metrics_text()
+for _,metric in ipairs({"queue_depth 0","queue_inflight 0","queue_spool_bytes 0","queue_durable 0","dead_letter_bytes 0","uptime_seconds "}) do
+  assert(metric_text:find(metric,1,true),"missing runtime metric: "..metric)
+end
+local invalid_limit,limit_error=metric_app:reload({dead_letter_max_bytes=-1})
+assert(not invalid_limit and tostring(limit_error):find("dead_letter_max_bytes",1,true),"negative dead-letter byte limits must be rejected")
 
 local durable = os.tmpname()
 local concurrent = Queue.new(4, durable)
