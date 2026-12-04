@@ -24,6 +24,85 @@ local invalid_get,invalid_error=pcall(function() transport_app:call_get("sendMes
 assert(not invalid_get and tostring(invalid_error):find("local upload",1,true) and #commands==before,"GET must reject local uploads without dispatch")
 io.popen=original_popen
 
+-- Only explicitly classified read-only GET methods receive bounded 429 retries.
+local retry_app=ll.new({token="test",api_retry_max_retries=2,api_retry_max_delay_seconds=5})
+assert(retry_app:validate())
+local retry_sleep, retry_bodies, retry_commands={}, {
+  '{"ok":false,"error_code":429,"description":"slow down","parameters":{"retry_after":2}}',
+  '{"ok":false,"error_code":429,"description":"still limited","parameters":{"retry_after":3}}',
+  '{"ok":true,"result":{"id":1}}',
+}, {}
+local retry_statuses={429,429,200}
+retry_app.transport.limiter.sleep=function(seconds) retry_sleep[#retry_sleep+1]=seconds end
+local retry_index=0
+io.popen=function(command)
+  retry_commands[#retry_commands+1]=command; retry_index=retry_index+1
+  local body=assert(retry_bodies[retry_index],"unexpected API retry")
+  return {read=function() return body.."\n"..retry_statuses[retry_index] end,close=function() return true end}
+end
+local retry_result=retry_app:call_get("getChat",{chat_id=7})
+assert(retry_result.ok and retry_index==3 and #retry_commands==3 and retry_sleep[1]==2 and retry_sleep[2]==3,
+  "safe GET should honor retry_after and stop after bounded successful retries")
+
+-- Mutating API methods stay single-shot even if the caller uses GET; preserve
+-- structured Telegram response metadata and legacy-readable error text.
+local unsafe_app=ll.new({token="test",api_retry_max_retries=4,api_retry_max_delay_seconds=5})
+local unsafe_calls=0
+io.popen=function()
+  unsafe_calls=unsafe_calls+1
+  return {read=function() return '{"ok":false,"error_code":429,"description":"slow down","parameters":{"retry_after":2,"migrate_to_chat_id":99}}\n200' end,close=function() return true end}
+end
+local unsafe_ok,api_err=pcall(function() unsafe_app:call("sendMessage",{chat_id=7,text="once"}) end)
+assert(not unsafe_ok and type(api_err)=="table" and api_err.kind=="telegram_api_error" and
+  api_err.method=="sendMessage" and api_err.error_code==429 and api_err.retry_after==2 and api_err.http_status==200 and
+  api_err.parameters.migrate_to_chat_id==99 and api_err.attempts==1 and not api_err.retryable and
+  tostring(api_err):find("retry_after=2",1,true) and unsafe_calls==1,
+  "mutation failures must not retry and must preserve structured metadata")
+local post_read_calls=0
+io.popen=function()
+  post_read_calls=post_read_calls+1
+  return {read=function() return '{"ok":false,"error_code":429,"description":"slow down","parameters":{"retry_after":1}}\n429' end,close=function() return true end}
+end
+local post_read_ok,post_read_err=pcall(function() unsafe_app:call("getChat",{chat_id=7}) end)
+assert(not post_read_ok and type(post_read_err)=="table" and post_read_err.method=="getChat" and post_read_calls==1,
+  "read-only methods sent as POST must not be retried")
+
+-- Retry-after beyond the configured maximum fails closed instead of retrying
+-- sooner than Telegram requested; config limits reject unbounded values.
+local overlimit_calls=0
+io.popen=function()
+  overlimit_calls=overlimit_calls+1
+  return {read=function() return '{"ok":false,"error_code":429,"description":"slow down","parameters":{"retry_after":6}}\n429' end,close=function() return true end}
+end
+local overlimit_ok,overlimit_err=pcall(function() retry_app:call_get("getChat",{chat_id=7}) end)
+assert(not overlimit_ok and type(overlimit_err)=="table" and overlimit_err.retry_after==6 and overlimit_err.http_status==429 and overlimit_calls==1,
+  "over-limit retry_after must return the structured error without an early retry")
+local poll_retry_calls=0
+io.popen=function()
+  poll_retry_calls=poll_retry_calls+1
+  return {read=function() return '{"ok":false,"error_code":429,"description":"slow down","parameters":{"retry_after":1}}\n429' end,close=function() return true end}
+end
+local poll_retry_ok,poll_retry_err=pcall(function() retry_app:call_get("getUpdates",{offset=10}) end)
+assert(not poll_retry_ok and type(poll_retry_err)=="table" and poll_retry_err.method=="getUpdates" and poll_retry_calls==1,
+  "getUpdates must remain single-shot because retrying its cursor can duplicate updates")
+local non429_calls=0
+io.popen=function()
+  non429_calls=non429_calls+1
+  return {read=function() return '{"ok":false,"error_code":500,"description":"temporary","parameters":{"retry_after":1}}\n500' end,close=function() return true end}
+end
+local non429_ok,non429_err=pcall(function() retry_app:call_get("getChat",{chat_id=7}) end)
+assert(not non429_ok and type(non429_err)=="table" and non429_err.error_code==500 and non429_calls==1,
+  "retry_after on non-429 errors must not trigger a retry")
+local invalid_retry_config=ll.new({api_retry_max_retries=6})
+local invalid_retry_ok,invalid_retry_error=pcall(function() invalid_retry_config:validate() end)
+assert(not invalid_retry_ok and tostring(invalid_retry_error):find("api_retry_max_retries",1,true),
+  "API retry attempt bound must be validated")
+local invalid_delay_config=ll.new({api_retry_max_delay_seconds=0})
+local invalid_delay_ok,invalid_delay_error=pcall(function() invalid_delay_config:validate() end)
+assert(not invalid_delay_ok and tostring(invalid_delay_error):find("api_retry_max_delay_seconds",1,true),
+  "API retry-after delay bound must be validated")
+io.popen=original_popen
+
 local audit = {}
 local app = ll.new({token="test", acl=function(update) return update.chat_id == 7 end, audit_hook=function(entry) audit[#audit+1]=entry end})
 local ok, err = app:enqueue({update_id=1, chat_id=8})

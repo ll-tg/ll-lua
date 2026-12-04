@@ -1,5 +1,26 @@
 local M={}; M.__index=M
 local function quote(s) return "'"..tostring(s):gsub("'", "'\\''").."'" end
+-- Only these read-only Bot API methods may be retried, and only over GET.
+-- Mutations, getUpdates (which advances a cursor), and arbitrary method names
+-- are deliberately excluded to prevent duplicated external side effects.
+local retry_safe_get={getMe=true,getUserProfilePhotos=true,getFile=true,getWebhookInfo=true,getChat=true,
+  getChatAdministrators=true,getChatMember=true,getChatMemberCount=true,getChatMenuButton=true,
+  getMyCommands=true,getMyName=true,getMyDescription=true,getMyShortDescription=true,
+  getMyDefaultAdministratorRights=true,getStickerSet=true,getCustomEmojiStickers=true,
+  getForumTopicIconStickers=true,getBusinessConnection=true,getAvailableGifts=true,
+  getStarTransactions=true,getBusinessAccountGifts=true,getChatGifts=true,getChatBoosts=true,
+  getUserChatBoosts=true}
+local function api_error(method,response,attempts,retryable,http_status)
+  local parameters=response.parameters
+  local retry=type(parameters)=="table" and parameters.retry_after or nil
+  local err={kind="telegram_api_error",method=method,description=response.description or "unknown API error",
+    error_code=response.error_code,parameters=parameters,retry_after=retry,attempts=attempts,
+    http_status=http_status,retryable=retryable==true}
+  return setmetatable(err,{__tostring=function(value)
+    return "Telegram "..value.method.." failed: "..tostring(value.description).." ("..
+      tostring(value.error_code or "no code")..")"..(value.retry_after~=nil and (" retry_after="..tostring(value.retry_after)) or "")
+  end})
+end
 local function normalize_compatibility(value)
   if type(value)~="table" then return value end
   local out=setmetatable({},getmetatable(value))
@@ -63,7 +84,6 @@ function M:call_mode(method,params,mode,checked)
   if method=="sendMediaGroup" and type(params.media)=="table" then
     local media={}; for i,item in ipairs(params.media) do local copy={}; for key,value in pairs(item) do copy[key]=value end; local path=local_file(copy.media,self.app.config.file_root); if path then local attach="ll_lua_media_"..i; copy.media="attach://"..attach; files[attach]=path end; media[i]=copy end; params.media=media
   end
-  self.limiter:acquire()
   local cmd="curl -sSL --max-time 30 -w '\\n%{http_code}' "
   if mode=="get" then
     cmd=cmd.."-G "..quote(url)
@@ -79,18 +99,41 @@ function M:call_mode(method,params,mode,checked)
     for key,path in pairs(files) do cmd=cmd.." -F "..quote(key.."=@"..path) end
     for key,value in pairs(params) do if not files[key] and value~=nil then local v=type(value)=="table" and json.encode(value) or tostring(value); cmd=cmd.." -F "..quote(key.."="..v) end end
   elseif mode=="post" then cmd=cmd.." -H 'Content-Type: application/json' --data-binary "..quote(json.encode(params)) end
-  local p=assert(io.popen(cmd,"r")); local out=p:read("*a"); local ok,why,code=p:close()
-  assert(ok==true or ok==0,"Telegram curl failed"..(why and (": "..tostring(why).." "..tostring(code or "")) or ""))
-  local body,status=out:match("^(.*)\n(%d%d%d)$")
-  assert(body and status,"invalid Telegram HTTP response")
-  assert(tonumber(status)>=200 and tonumber(status)<300,"Telegram HTTP status "..status)
-  local response=json.decode(body)
-  assert(type(response)=="table" and type(response.ok)=="boolean","invalid Telegram response envelope")
-  if not response.ok then
-    local retry=response.parameters and response.parameters.retry_after
-    error("Telegram "..method.." failed: "..tostring(response.description or "unknown API error").." ("..tostring(response.error_code or "no code")..")"..(retry and (" retry_after="..tostring(retry)) or ""),2)
+  local max_retries=tonumber(self.app.config.api_retry_max_retries)
+  if max_retries==nil then max_retries=2 end
+  local max_delay=tonumber(self.app.config.api_retry_max_delay_seconds)
+  if max_delay==nil then max_delay=30 end
+  assert(max_retries%1==0 and max_retries>=0 and max_retries<=5,"api_retry_max_retries must be an integer from 0 to 5")
+  assert(max_delay%1==0 and max_delay>=1 and max_delay<=300,"api_retry_max_delay_seconds must be an integer from 1 to 300")
+  local retry_allowed=mode=="get" and retry_safe_get[method]==true and max_retries>0
+  local attempts=0
+  while true do
+    self.limiter:acquire(); attempts=attempts+1
+    local p=assert(io.popen(cmd,"r")); local out=p:read("*a"); local ok,why,code=p:close()
+    assert(ok==true or ok==0,"Telegram curl failed"..(why and (": "..tostring(why).." "..tostring(code or "")) or ""))
+    local body,status=out:match("^(.*)\n(%d%d%d)$")
+    assert(body and status,"invalid Telegram HTTP response")
+    local http_status=tonumber(status)
+    local http_ok=http_status>=200 and http_status<300
+    local decoded,response=pcall(json.decode,body)
+    if not decoded then assert(http_ok,"Telegram HTTP status "..status); error(response,0) end
+    assert(type(response)=="table" and type(response.ok)=="boolean","invalid Telegram response envelope")
+    if response.ok then assert(http_ok,"Telegram HTTP status "..status); return response end
+    local err=api_error(method,response,attempts,false,http_status)
+    local retry=err.retry_after
+    local retry_seconds=type(retry)=="number" and retry or (type(retry)=="string" and retry:match("^%d+$") and tonumber(retry))
+    local safe_retry=retry_allowed and tonumber(response.error_code)==429 and (http_ok or http_status==429) and retry_seconds and
+      retry_seconds%1==0 and retry_seconds>=1 and retry_seconds<=max_delay and attempts<=max_retries
+    if not safe_retry then error(err,2) end
+    err.retryable=true
+    local sleep=self.limiter.sleep
+    if not sleep then
+      local socket_ok,socket=pcall(require,"socket")
+      assert(socket_ok and type(socket.sleep)=="function","Telegram retry-after requires LuaSocket")
+      sleep=socket.sleep
+    end
+    sleep(retry_seconds)
   end
-  return response
 end
 function M:call(method,params) return self:call_mode(method,params,"post",false) end
 function M:call_get(method,params) return self:call_mode(method,params,"get",false) end

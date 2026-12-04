@@ -18,6 +18,8 @@ return {
   dead_letter_max_bytes = 67108864, -- 0 disables the byte cap; failed append retains the update
   max_retries = 8,
   retry_base_seconds = 2, -- exponential worker retry base; Telegram retry_after overrides it
+  api_retry_max_retries = 2, -- direct API retries for read-only GET methods only; 0 disables
+  api_retry_max_delay_seconds = 30, -- do not retry if Telegram retry_after exceeds this bound
   request_rate_limit = 0, -- outbound requests per window; 0 disables throttling
   request_rate_window = 1, -- window length in seconds
   poll_timeout = 25,

@@ -505,6 +505,8 @@ function M:validate()
   self.config.poll_backoff_min=backoff_min; self.config.poll_backoff_max=backoff_max
   integer("max_retries",self.config.max_retries,0,100,8)
   integer("retry_base_seconds",self.config.retry_base_seconds,0,nil,1)
+  integer("api_retry_max_retries",self.config.api_retry_max_retries,0,5,2)
+  integer("api_retry_max_delay_seconds",self.config.api_retry_max_delay_seconds,1,300,30)
   integer("dead_letter_max_bytes",self.config.dead_letter_max_bytes,0,nil,0)
   integer("request_rate_limit",self.config.request_rate_limit,0,nil,0)
   local rate_window=tonumber(self.config.request_rate_window or 1)
