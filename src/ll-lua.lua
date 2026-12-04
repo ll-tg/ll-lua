@@ -4,6 +4,7 @@ local unpack_fn = table.unpack or unpack
 local short_methods={send="sendMessage",reply="sendMessage",album="sendMediaGroup",photo="sendPhoto",document="sendDocument",audio="sendAudio",video="sendVideo",animation="sendAnimation",voice="sendVoice",location="sendLocation",poll="sendPoll",edit="editMessageText",updates="getUpdates",webhook="setWebhook",webhook_info="getWebhookInfo",pin="pinChatMessage",ban="banChatMember",unban="unbanChatMember",count="getChatMemberCount",chat="getChat",user="getChatMember",sticker="sendSticker",dice="sendDice",contact="sendContact",venue="sendVenue",invoice="sendInvoice",game="sendGame",paid_media="sendPaidMedia",live_photo="sendPhoto",forward="forwardMessage",copy="copyMessage",delete="deleteMessage",delete_message="deleteMessage"}
 local function ct_equal(a,b) if type(a)~="string" or type(b)~="string" or #a~=#b then return false end; local x=0; for i=1,#a do local d=a:byte(i)-b:byte(i); if d<0 then d=-d end; x=x+d end; return x==0 end
 local function event_name(key) return key:gsub("^on_","") end
+local supported_events={message=true,edited_message=true,channel_post=true,edited_channel_post=true,business_message=true,edited_business_message=true,callback_query=true,inline_query=true,chosen_inline_result=true,shipping_query=true,pre_checkout_query=true,my_chat_member=true,chat_member=true,chat_join_request=true,poll=true,poll_answer=true,message_reaction=true,message_reaction_count=true,chat_boost=true,removed_chat_boost=true,business_connection=true,purchased_paid_media=true,deleted_business_messages=true,guest_message=true,widget_query=true,shared_widget_query=true,managed_bot=true,subscription=true,stopped_message_generation=true}
 local function workers(c) return math.max(1,math.min(9,math.floor(tonumber(c.workers) or 9))) end
 local function poll_sleep(seconds)
   local ok,socket=pcall(require,"socket")
@@ -151,12 +152,13 @@ function M:_admit_update(update,rate_decision)
 end
 function M:on_command(name,fn) assert(type(name)=="string" and type(fn)=="function","command expects a name and handler"); name=name:gsub("^/",""); assert(name:match("^[%w_]+$"),"command name must contain only letters, digits, and underscores"); local key="/"..name; assert(self.routes[key]==nil,"duplicate route: "..key); self.routes[key]=fn; return self end
 function M:command(name,fn) return self:on_command(name,fn) end
-function M:route(pattern,fn) assert(type(pattern)=="string" and type(fn)=="function","route expects a pattern and handler"); assert(self.routes[pattern]==nil,"duplicate route: "..pattern); self.routes[pattern]=fn; return self end
-function M:on_text(fn) self.routes.__text=fn; return self end
+function M:route(pattern,fn) assert(type(pattern)=="string" and pattern~="" and type(fn)=="function","route expects a non-empty pattern and handler"); assert(self.routes[pattern]==nil,"duplicate route: "..pattern); self.routes[pattern]=fn; return self end
+function M:on_text(fn) assert(type(fn)=="function","text expects a handler"); assert(self.routes.__text==nil,"duplicate text handler"); self.routes.__text=fn; return self end
 function M:text(fn) return self:on_text(fn) end
 function M:on_event(name,filter,fn)
   name=event_name(name); assert(type(name)=="string" and name~="","event expects an update name")
-  if type(filter)=="function" and fn==nil then self.events[name]=filter; return self end
+  assert(supported_events[name],"unsupported Telegram update event: "..name)
+  if type(filter)=="function" and fn==nil then assert(self.events[name]==nil,"duplicate event handler: "..name); self.events[name]=filter; return self end
   assert((type(filter)=="string" or type(filter)=="number") and type(fn)=="function","filtered event expects (name, payload, handler)")
   self.event_filters[#self.event_filters+1]={name=name,payload=tostring(filter),fn=fn}; return self
 end
@@ -192,7 +194,16 @@ function M:reload(candidate)
   end
   self:audit("config.reloaded",{mode=self.config.mode,workers=self.workers}); return true
 end
-function M:call(method,...) self.metrics:inc("telegram_requests_total"); method=Api.canonical_method(method); local args={...}; local params=(#args==1 and type(args[1])=="table") and args[1] or Api.positional_params(method,unpack_fn(args)); return self.transport:call(method,params) end
+local function call_mode(self,mode,checked,method,...)
+  self.metrics:inc("telegram_requests_total"); method=Api.canonical_method(method); local args={...}; local params=(#args==1 and type(args[1])=="table") and args[1] or Api.positional_params(method,unpack_fn(args))
+  return self.transport[mode..(checked and "_checked" or "")](self.transport,method,params)
+end
+function M:call(method,...) return call_mode(self,"call",false,method,...) end
+function M:call_get(method,...) return call_mode(self,"call_get",false,method,...) end
+function M:call_form(method,...) return call_mode(self,"call_form",false,method,...) end
+function M:call_checked(method,...) return call_mode(self,"call",true,method,...) end
+function M:call_get_checked(method,...) return call_mode(self,"call_get",true,method,...) end
+function M:call_form_checked(method,...) return call_mode(self,"call_form",true,method,...) end
 function M:short(method,...)
   local target=Api.canonical_method(method); local args={...}
   if target=="sendMessage" and type(args[1])=="string" then return self:send_text(unpack_fn(args)) end

@@ -34,11 +34,16 @@ ctx:album({{type="photo",media="https://example.org/a.jpg"},
 ctx:call("sendMessage", {text="Hello {text}", parse_mode="HTML"})
 app:sendMessage({chat_id=42, text="Hello", parse_mode="HTML"})
 app:send_message({chat_id=42, text="Hello", disable_notification=true})
+app:call_get("getChat", {chat_id=42})
+app:call_form("sendMessage", {chat_id=42, text="Hello"})
+app:call_checked("sendMessage", {chat_id=42, text="Hello"})
 ```
 
 Message modifiers `HTML`, `MARKDOWN`, `MARKDOWNV2`, `mute`/`silent`/`quiet`, `unmute`/`notify`, and `pin` are case-insensitive and order-independent. `pin` sends first and pins the returned message; `mute` also suppresses the pin notification. `ll.keyboard({...})` and the compact button list create a single-row inline keyboard; explicit `reply_markup` tables express other layouts. Sequential Lua statements express ordered API actions.
 
 Local paths are safe uploads only when `config.file_root` (or `LL_LUA_FILE_ROOT` in the starter files) is set. Paths must be relative, remain below that resolved root (including through symlinks), and refer to regular files no larger than 16 MiB. Album entries use multipart attachments too. URLs and Telegram file IDs are sent as ordinary references. The runtime does not expand uploads into arbitrary filesystem access.
+
+`app:call(method, params)` sends JSON POST unless local uploads require multipart. `app:call_get(method, params)` uses URL-encoded query parameters, and rejects local file uploads. `app:call_form(method, params)` sends `application/x-www-form-urlencoded` POST for ordinary fields and multipart only when local files require it; table-valued parameters are JSON-encoded. The corresponding `call_checked`, `call_get_checked`, and `call_form_checked` methods additionally require the generated `api_catalog` module and enforce that the method exists and its required/allowed parameter names match the local generated catalog; ordinary calls remain usable without that strict catalog gate. All paths retain request pacing and API error metadata; no automatic retry is performed.
 
 ## Parity limitations
 
