@@ -1,6 +1,7 @@
 # lazygram for Lua
 
-Lazygram for Lua supports both regular Lua callbacks and the canonical lazygram shortest-syntax DSL. DSL text can be stored directly in a file named `main.lua` or `bot.lua`; it needs no `.lz` file, second source file, external lazygram binary, or network schema fetch. The launcher detects DSL text and otherwise preserves the existing native Lua entrypoint behavior. Either filename can run by itself.
+Lazygram for Lua supports both regular Lua callbacks and the canonical lazygram shortest-syntax DSL. DSL text can be stored directly in a file named `main.lua` or `bot.lua`.
+The launcher detects DSL text and otherwise preserves the existing native Lua entrypoint behavior.
 
 ## Requirements and launch
 
