@@ -1,4 +1,4 @@
-local Queue=require("ll-lua.queue"); local Metrics=require("ll-lua.metrics"); local Life=require("ll-lua.lifecycle"); local Transport=require("ll-lua.transport"); local Api=require("ll-lua.api"); local Dedup=require("ll-lua.dedup"); local json=require("ll-lua.json"); local Coordination=require("ll-lua.coordination")
+local Queue=require("ll-lua.queue"); local Metrics=require("ll-lua.metrics"); local Life=require("ll-lua.lifecycle"); local Transport=require("ll-lua.transport"); local Api=require("ll-lua.api"); local Dedup=require("ll-lua.dedup"); local json=require("ll-lua.json"); local Coordination=require("ll-lua.coordination"); local Scheduler=require("ll-lua.scheduler")
 local M={}
 local unpack_fn = table.unpack or unpack
 local short_methods={send="sendMessage",reply="sendMessage",album="sendMediaGroup",photo="sendPhoto",document="sendDocument",audio="sendAudio",video="sendVideo",animation="sendAnimation",voice="sendVoice",location="sendLocation",poll="sendPoll",edit="editMessageText",updates="getUpdates",webhook="setWebhook",webhook_info="getWebhookInfo",pin="pinChatMessage",ban="banChatMember",unban="unbanChatMember",count="getChatMemberCount",chat="getChat",user="getChatMember",sticker="sendSticker",dice="sendDice",contact="sendContact",venue="sendVenue",invoice="sendInvoice",game="sendGame",paid_media="sendPaidMedia",live_photo="sendPhoto",forward="forwardMessage",copy="copyMessage",delete="deleteMessage",delete_message="deleteMessage"}
@@ -84,8 +84,19 @@ function M.new(c)
     coordinator=Coordination.new(c.coordination_backend,c.node_id,{member_ttl=c.member_ttl,lease_ttl=c.poller_lease_ttl,lease_key=c.poller_lease_key,clock=c.coordination_clock})
   end
   if coordinator~=nil then assert(type(coordinator.heartbeat)=="function" and type(coordinator.acquire)=="function" and type(coordinator.renew)=="function" and type(coordinator.release)=="function","coordination must be a coordinator") end
-  local self=setmetatable({config=c,routes={},events={},event_filters={},middlewares={},audit_hook=c.audit_hook,metrics=Metrics.new(),life=Life.new(),policy=policy,queue=Queue.new(c.queue_capacity or 1024,c.spool_path,c.dead_letter_path,c.lease_seconds),webhook_dedup=Dedup.new(tonumber(c.webhook_dedup_capacity) or 100000,dedup_path),coordination=coordinator,transport=nil,running=false,ready=false,workers=workers(c),_workers={}},M)
+  local self=setmetatable({config=c,routes={},events={},event_filters={},middlewares={},audit_hook=c.audit_hook,metrics=Metrics.new(),life=Life.new(),policy=policy,queue=Queue.new(c.queue_capacity or 1024,c.spool_path,c.dead_letter_path,c.lease_seconds),webhook_dedup=Dedup.new(tonumber(c.webhook_dedup_capacity) or 100000,dedup_path),coordination=coordinator,transport=nil,scheduler=Scheduler.new(c.scheduler_clock),running=false,ready=false,workers=workers(c),_workers={}},M)
   self.transport=Transport.new(self); return self
+end
+function M:every(interval, callback)
+  self.scheduler:add(interval, callback)
+  return self
+end
+function M:_tick_scheduler()
+  local _, errors=self.scheduler:tick(self)
+  for _,err in ipairs(errors) do
+    self.metrics:inc("scheduler_errors_total")
+    self.last_scheduler_error=err
+  end
 end
 function M:audit(event,detail) if type(self.audit_hook)~="function" then return true end; local ok,result=pcall(self.audit_hook,{event=event,detail=detail,at=os.time()}); if not ok then self.metrics:inc("audit_errors_total"); return nil,"audit hook failed" end; if result==false then return nil,"audit hook rejected event" end; return true end
 function M:authorize(update)
@@ -545,9 +556,12 @@ end
 function M:run()
   local coordinated,coordination_err=self:_coordination_start()
   if not coordinated then return nil,coordination_err end
-  self.life:start(self); self.running=true; self.ready=true; self:_ensure_workers()
-  if self.config.mode=="polling" then return self:run_polling() end
-  return self:run_webhook()
+  self.life:start(self); self.scheduler:start(); self.running=true; self.ready=true; self:_ensure_workers()
+  local result,err
+  if self.config.mode=="polling" then result,err=self:run_polling()
+  else result,err=self:run_webhook() end
+  self.scheduler:stop()
+  return result,err
 end
 function M:start() return self:run() end
 function M:run_polling()
@@ -561,6 +575,7 @@ function M:run_polling()
   local retry_delay=tonumber(self.config.poll_backoff_min) or 1
   local retry_max=tonumber(self.config.poll_backoff_max) or 30
   while self.running do
+    self:_tick_scheduler()
     local coordinated,coordination_err=self:_coordination_tick()
     if not coordinated then self.running=false; self.ready=false; return nil,coordination_err end
     local shared,shared_err=self:_drain_shared_queue()
@@ -597,6 +612,7 @@ function M:run_polling()
       if self.running then poll_sleep(retry_delay); retry_delay=math.min(retry_max,retry_delay*2) end
     end
     self:drain()
+    self:_tick_scheduler()
   end
   return true
 end
@@ -605,6 +621,7 @@ function M:run_webhook()
   local ok,socket=pcall(require,"socket"); assert(ok,"webhook mode requires LuaSocket")
   local srv=assert(socket.bind(self.config.listen_host or "127.0.0.1",self.config.listen_port or 8080)); srv:settimeout(0.5)
   while self.running do
+    self:_tick_scheduler()
     local coordinated,coordination_err=self:_coordination_tick()
     if not coordinated then self.running=false; self.ready=false; srv:close(); return nil,coordination_err end
     local shared,shared_err=self:_drain_shared_queue()
@@ -628,6 +645,6 @@ function M:run_webhook()
   end
   srv:close(); return true
 end
-function M:stop() self.running=false; self.ready=false; self.life:stop(self); while self.queue:depth()+self.queue:inflight()>0 do if self:drain()==0 then break end end; self._workers={}; local released,release_err=self:_coordination_release(); self.transport:close(); if not released then return nil,release_err end; return true end
+function M:stop() self.running=false; self.ready=false; self.scheduler:stop(); self.life:stop(self); while self.queue:depth()+self.queue:inflight()>0 do if self:drain()==0 then break end end; self._workers={}; local released,release_err=self:_coordination_release(); self.transport:close(); if not released then return nil,release_err end; return true end
 
 return M

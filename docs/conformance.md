@@ -12,7 +12,7 @@ This document records the practical comparison with the sibling `lazygram` imple
 | File upload | Relative local upload paths are restricted to `file_root`, including symlink containment checks, regular-file checks, and a 16 MiB bound. URLs and Telegram file IDs remain references. | See `docs/API.md`; this is not arbitrary filesystem access. |
 | Request pacing and errors | The transport uses a configured request rate limiter. Telegram API failure errors include method, description, error code, and `retry_after` when supplied. | Error details are represented in the raised error text; this is not a structured retry/backoff contract for API calls. |
 | Third-party Lua modules | Application code can use Lua's ordinary `require`; `package.path` resolves Lua modules and `package.cpath` native modules. | Dependencies are not inferred or automatically installed. See the dependency guidance in `docs/DSL.md`. |
-| Runtime | Polling/webhook, queues/retries, binary queue/dedup persistence, health/metrics, policy hooks, and cooperative coroutine workers exist. | Blocking I/O and cooperative workers are not equivalent to the reference daemon's parallel worker/process model. |
+| Runtime | Polling/webhook, queues/retries, binary queue/dedup persistence, health/metrics, policy hooks, cooperative coroutine workers, and process-local interval tasks exist. | Scheduled callbacks run synchronously on the event loop and may be delayed by blocking polling; this is not the reference daemon's parallel worker/process scheduler. |
 
 ## Deliberate or known gaps
 

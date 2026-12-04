@@ -13,6 +13,7 @@ local source_files = {
 	"src/ll-lua/json.lua",
 	"src/ll-lua/codec.lua",
 	"src/ll-lua/lifecycle.lua",
+	"src/ll-lua/scheduler.lua",
 	"src/ll-lua/coordination.lua",
 	"src/ll-lua/metrics.lua",
 	"src/ll-lua/policy.lua",
@@ -53,6 +54,7 @@ local test_files = {
 	test_root .. "/tests/schema.lua",
 	test_root .. "/tests/conformance.lua",
 	test_root .. "/tests/runtime.lua",
+	test_root .. "/tests/scheduler.lua",
 	test_root .. "/tests/coordination.lua",
 	test_root .. "/tests/policy.lua",
 }
