@@ -149,7 +149,7 @@ local function render(s)
 	end
 	table.sort(rnames)
 	local c = {
-		"-- Generated from ll-tg/api api.min.json; do not edit manually.",
+		"-- Generated API metadata; do not edit manually.",
 		"-- API schema version: " .. s.version,
 		"return {",
 		"  method_to_route = {",
@@ -177,8 +177,8 @@ local function render(s)
 	end
 	c[#c + 1] = "  },"
 	c[#c + 1] = "}"
-	local t = {
-		"-- Generated from ll-tg/api api.min.json; do not edit manually.",
+		local t = {
+			"-- Generated API metadata; do not edit manually.",
 		"-- API schema version: " .. s.version,
 		"return {",
 	}

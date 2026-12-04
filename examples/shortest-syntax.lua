@@ -1,4 +1,4 @@
-// Native-extension counterpart of lazygram/examples/shortest-syntax.lz.
+// Native-extension shortest-syntax example.
 // This is shortest-syntax source; execute via src/launcher/ll-lua examples/shortest-syntax.lua.
 /start "Hello"
 /photo "Photo" https://example.com/photo.jpg

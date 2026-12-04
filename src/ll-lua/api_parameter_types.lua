@@ -1,4 +1,4 @@
--- Generated from ll-tg/api api.min.json; do not edit manually.
+-- Generated API metadata; do not edit manually.
 -- API schema version: Bot API 10.5
 return {
   ["addStickerToSet"] = {

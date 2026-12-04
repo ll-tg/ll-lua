@@ -1,6 +1,6 @@
 # Lua target conformance notes
 
-This document records the practical comparison with the sibling `lazygram` implementation as of this checkout. It describes the behavior present in this Lua repository; it is not a claim of complete feature or behavioral identity. See [DSL.md](DSL.md), [API.md](API.md), and the reference project's `docs/Shortest-Syntax.md` for their detailed syntax contracts.
+This document inventories the Lua implementation and its known boundaries; it does not claim complete feature or behavioral coverage. See [DSL.md](DSL.md), [API.md](API.md), and the shared shortest-syntax guide for detailed syntax rules.
 
 ## Confirmed capabilities
 
@@ -12,13 +12,13 @@ This document records the practical comparison with the sibling `lazygram` imple
 | File upload | Relative local upload paths are restricted to `file_root`, including symlink containment checks, regular-file checks, and a 16 MiB bound. URLs and Telegram file IDs remain references. | See `docs/API.md`; this is not arbitrary filesystem access. |
 | Request pacing and errors | The transport uses a configured request rate limiter. Telegram API failure errors include method, description, error code, and `retry_after` when supplied. | Error details are represented in the raised error text; this is not a structured retry/backoff contract for API calls. |
 | Third-party Lua modules | Application code can use Lua's ordinary `require`; `package.path` resolves Lua modules and `package.cpath` native modules. | Dependencies are not inferred or automatically installed. See the dependency guidance in `docs/DSL.md`. |
-| Runtime | Polling/webhook, queues/retries, binary queue/dedup persistence, health/metrics, policy hooks, cooperative coroutine workers, and process-local interval tasks exist. | Scheduled callbacks run synchronously on the event loop and may be delayed by blocking polling; this is not the reference daemon's parallel worker/process scheduler. |
+| Runtime | Polling/webhook, queues/retries, binary queue/dedup persistence, health/metrics, policy hooks, cooperative coroutine workers, and process-local interval tasks exist. | Scheduled callbacks run synchronously on the event loop and may be delayed by blocking polling; there is no parallel worker/process scheduler. |
 
 ## Deliberate or known gaps
 
 - Foreign-language `@language` blocks and language-specific route targets are rejected; no cross-language execution shim is provided. Lua blocks are a separate supported, permission-gated feature.
-- The Lua semantic validator is not a complete reproduction of Go/Rust API validation. Cases without a local rule can be rejected by Telegram.
-- Daemon-level facilities such as the reference deployment/cluster/security stack, mTLS gRPC bridge, process isolation, rolling deployment tooling, and host-native installers are not supplied here or are delegated to external infrastructure.
+- The Lua semantic validator is intentionally bounded. API constraints without a local validation rule can be rejected by Telegram.
+- This implementation does not provide an mTLS gRPC bridge, process isolation, rolling deployment tooling, or host-native installers; deployments may provide these through external infrastructure.
 - API failures expose useful metadata in error text, but API transport errors are not yet a typed result with a built-in retry schedule. Request pacing does not imply automatic retry-after handling.
 - No Windows/macOS production validation or cross-platform guarantee is claimed.
 
